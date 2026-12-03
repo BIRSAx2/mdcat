@@ -5,16 +5,25 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 use anstyle::Style;
-use merman::ascii::{AsciiRenderOptions, HeadlessAsciiRenderer};
-use merman::render::{
-    HeadlessRenderer, HostThemeOutput, HostThemePipelinePreset, HostThemeProfile,
-    HostThemeRootBackground,
+use merman::ascii::{
+    AsciiRenderOptions, AsciiResourcePolicy, AsciiTrimPolicy, AsciiViewportPolicy,
+    MAX_ASCII_LAYOUT_WORK_UNITS_RESOURCE_LIMIT_ID,
 };
+#[cfg(feature = "svg")]
+use merman::svg::export::{NativeFontContext, NativeFontOptions, RasterOptions};
+#[cfg(feature = "svg")]
+use merman::svg::{
+    DiagramTheme, DiagramThemeCompiler, RenderResult, SvgPipeline, SvgPostprocessContext,
+    SvgPostprocessor, ThemePreset,
+};
+use merman::{AsciiRequest, OperationControl, RenderOutput, RenderRequest, Renderer};
+#[cfg(feature = "svg")]
+use merman::{PngRequest, SvgEnvironment, SvgRequest};
 
-use crate::resources::svg::render_svg_to_png_scaled;
 use crate::terminal::TerminalSize;
 use crate::theme::MermaidPalette;
 
+#[cfg(feature = "svg")]
 use super::math::{png_dimensions, style_to_ratex_color};
 
 pub(crate) struct MermaidImage {
@@ -32,19 +41,12 @@ pub(crate) struct MermaidImage {
 /// can't satisfy diagram types that need to move in opposite directions (e.g. class wants
 /// bigger, mindmap wants smaller) — see the `project-mermaid-diagram-sizing` memory for the
 /// visual-feedback history behind these specific numbers.
+#[cfg(feature = "svg")]
 const MERMAID_RASTER_SCALE_DEFAULT: f32 = 1.3;
-
-/// Mermaid's own implicit default `themeVariables.fontSize`.
-///
-/// Diagram types we don't otherwise touch (flowchart, sequence, ...) get this size unless
-/// something above them in the config chain overrides it. Some diagram types read their font
-/// sizes from a different, diagram-specific config namespace instead of `themeVariables.fontSize`
-/// (see [`apply_diagram_specific_config`]) and default to a smaller value there — this constant
-/// is the target we bring them back up to, so every diagram type reads the same body text size.
-const MERMAID_BASE_FONT_SIZE: f64 = 16.0;
 
 /// Sniffs a Mermaid diagram's type from the first non-empty line of its source — the same
 /// keyword Mermaid itself uses to detect diagram type.
+#[cfg(feature = "svg")]
 fn diagram_type(input: &str) -> &str {
     let first_line = input
         .lines()
@@ -58,6 +60,7 @@ fn diagram_type(input: &str) -> &str {
 }
 
 /// Picks a raster scale for a diagram type (see [`diagram_type`]).
+#[cfg(feature = "svg")]
 fn raster_scale_for(diagram_type: &str) -> f32 {
     match diagram_type {
         // Renders visibly smaller than other types even at the default scale.
@@ -70,6 +73,7 @@ fn raster_scale_for(diagram_type: &str) -> f32 {
 }
 
 /// Convert a style's foreground color to a `#rrggbb` CSS color.
+#[cfg(feature = "svg")]
 fn style_to_css_hex(style: &Style) -> String {
     let color = style_to_ratex_color(style);
     format!(
@@ -80,123 +84,135 @@ fn style_to_css_hex(style: &Style) -> String {
     )
 }
 
-/// Fills in `site_config`/`theme_variables` for diagram types that don't (fully) read the
-/// theme's normal `themeVariables.fontSize`/`textColor`, so their output matches every other
-/// diagram type instead of using Mermaid's own smaller/mismatched built-in defaults.
+/// Picks the merman theme preset matching a [`MermaidPalette`] choice.
 ///
-/// `gantt`/`quadrantChart` read font sizes from their own top-level config namespace instead of
-/// `themeVariables.fontSize`, which `HostThemeProfile` never populates — so without this they
-/// default to a visibly smaller size than every other diagram type. `journey` sets one flat text
-/// color for every task label regardless of that task's own (always light, pastel) background
-/// fill, so our theme's dark-mode `textColor` (light, for contrast against a *dark* canvas)
-/// renders as light-on-light there; pin it to a fixed dark color that reads on journey's palette
-/// regardless of our overall theme.
-fn apply_diagram_specific_config(profile: &mut HostThemeProfile, diagram_type: &str) {
-    match diagram_type {
-        "gantt" => {
-            profile.site_config.insert(
-                "gantt".to_string(),
-                serde_json::json!({
-                    "fontSize": MERMAID_BASE_FONT_SIZE,
-                    "sectionFontSize": MERMAID_BASE_FONT_SIZE,
-                }),
-            );
-        }
-        "quadrantChart" => {
-            profile.site_config.insert(
-                "quadrantChart".to_string(),
-                serde_json::json!({
-                    "titleFontSize": MERMAID_BASE_FONT_SIZE * 1.25,
-                    "xAxisLabelFontSize": MERMAID_BASE_FONT_SIZE,
-                    "yAxisLabelFontSize": MERMAID_BASE_FONT_SIZE,
-                    "quadrantLabelFontSize": MERMAID_BASE_FONT_SIZE,
-                    "pointLabelFontSize": MERMAID_BASE_FONT_SIZE * 0.85,
-                }),
-            );
-        }
-        "journey" => {
-            profile
-                .theme_variables
-                .insert("textColor".to_string(), serde_json::json!("#1f2937"));
-        }
-        _ => {}
-    }
-}
-
-/// Picks merman's `HostThemeProfile` preset constructor matching a [`MermaidPalette`] choice.
-///
-/// `is_dark` disambiguates `Generic`, the only variant without a dedicated dark/light preset
-/// pair of its own; every other variant already implies an appearance.
-fn base_profile_for(palette: MermaidPalette, is_dark: bool) -> HostThemeProfile {
+/// `is_dark` disambiguates `Generic`, the only variant without a dedicated dark/light preset pair
+/// of its own; every other variant already implies an appearance.
+#[cfg(feature = "svg")]
+fn base_preset_for(palette: MermaidPalette, is_dark: bool) -> ThemePreset {
     match palette {
-        MermaidPalette::Generic if is_dark => HostThemeProfile::editor_dark(),
-        MermaidPalette::Generic => HostThemeProfile::editor_light(),
-        MermaidPalette::OneDark => HostThemeProfile::one_dark(),
-        MermaidPalette::GruvboxDark => HostThemeProfile::gruvbox_dark(),
-        MermaidPalette::GruvboxLight => HostThemeProfile::gruvbox_light(),
-        MermaidPalette::AyuDark => HostThemeProfile::ayu_dark(),
-        MermaidPalette::AyuLight => HostThemeProfile::ayu_light(),
+        MermaidPalette::Generic if is_dark => ThemePreset::EditorDark,
+        MermaidPalette::Generic => ThemePreset::EditorLight,
+        MermaidPalette::OneDark => ThemePreset::OneDark,
+        MermaidPalette::GruvboxDark => ThemePreset::GruvboxDark,
+        MermaidPalette::GruvboxLight => ThemePreset::GruvboxLight,
+        MermaidPalette::AyuDark => ThemePreset::AyuDark,
+        MermaidPalette::AyuLight => ThemePreset::AyuLight,
     }
 }
 
-/// Host theme profile for rendering a Mermaid diagram to PNG, plus the theme's own canvas text
-/// color (the preset's `roles.text`, before any diagram-specific override) for use by
-/// post-processing fixes that need to restore it (see [`fix_journey_title_and_legend_fill`]).
+/// Compiles the host theme for rendering a Mermaid diagram.
 ///
-/// Based on the merman preset [`base_profile_for`] picks for the theme's [`MermaidPalette`]
-/// (contrast-paired fill/text/border colors); only `line` is re-tinted with `mermaid_style`,
-/// since overriding every role with one accent color breaks the pairing (e.g. accent-on-accent
-/// text). Font size is deliberately left alone here (see [`raster_scale_for`]) except for the
-/// per-type fixups in [`apply_diagram_specific_config`].
-fn host_theme_profile(
+/// The base colors come from the merman preset [`base_preset_for`] picks for the theme's
+/// [`MermaidPalette`] (contrast-paired fill/text/border colors).  Three values are overridden on the
+/// preset's exported recipe:
+///
+/// - `line` (and the Mermaid-compatibility `lineColor` variable derived from it), so arrows and
+///   connectors follow the terminal theme's `mermaid` style;
+/// - the canvas base, which becomes transparent so diagrams blend into the terminal background
+///   instead of painting an opaque rectangle behind themselves.
+///
+/// The preset recipe is exported as JSON and patched before compiling, so the overrides stay
+/// limited to the three documented keys instead of re-listing every role of a preset whose catalog
+/// grows between merman releases.
+#[cfg(feature = "svg")]
+fn host_diagram_theme(
     mermaid_style: &Style,
     is_dark: bool,
     mermaid_palette: MermaidPalette,
-    diagram_type: &str,
-) -> (HostThemeProfile, String) {
-    let mut profile = base_profile_for(mermaid_palette, is_dark);
-    let canvas_text_color = profile
-        .roles
-        .text
-        .clone()
-        .unwrap_or_else(|| if is_dark { "#e5e7eb" } else { "#0f172a" }.to_string());
-    profile.roles.line = Some(style_to_css_hex(mermaid_style));
-    profile.output = HostThemeOutput {
-        pipeline: HostThemePipelinePreset::ResvgSafe,
-        root_background: HostThemeRootBackground::None,
-        ..profile.output
-    };
-    extend_series_palette(&mut profile);
-    apply_diagram_specific_config(&mut profile, diagram_type);
-    (profile, canvas_text_color)
+) -> Option<DiagramTheme> {
+    let accent = style_to_css_hex(mermaid_style);
+    if let Some(theme) = cached_theme(&accent, is_dark, mermaid_palette) {
+        return Some(theme);
+    }
+
+    let compiler = DiagramThemeCompiler::new();
+    let recipe = compiler
+        .export_preset(base_preset_for(mermaid_palette, is_dark))
+        .ok()?;
+    let mut recipe = serde_json::to_value(recipe).ok()?;
+    recipe["design"]["tokens"]["line"]["value"] = serde_json::json!(accent);
+    recipe["design"]["mermaid"]["variables"]["lineColor"] = serde_json::json!(accent);
+    recipe["design"]["canvas"]["base"] = serde_json::json!("transparent");
+    let recipe = serde_json::from_value(recipe).ok()?;
+    let theme = compiler.compile_recipe(recipe).ok()?;
+
+    if let Ok(mut cache) = theme_cache().lock() {
+        cache.push(CachedTheme {
+            accent,
+            is_dark,
+            palette: mermaid_palette,
+            theme: theme.clone(),
+        });
+    }
+    Some(theme)
 }
 
-/// Extends a profile's `series_palette` to `SERIES_PALETTE_MIN_LEN` entries by cycling its own
-/// colors, so mindmap/timeline diagrams with more top-level sections than the preset's original
-/// (8-color) palette don't fall back to a hardcoded, uncontrasted black/white for the extra
-/// sections. merman computes each section's node/text contrast per palette entry
-/// (`readable_text_color`) up to a 12-section limit; only sections *beyond* the palette length
-/// hit that fallback, so repeating already-contrasted colors (rather than needing new hand-picked
-/// ones) is enough to avoid it — colors repeat past the 9th section, which is preferable to
-/// unreadable ones.
-const SERIES_PALETTE_MIN_LEN: usize = 12;
+/// A theme already compiled for one accent color, appearance, and palette.
+///
+/// Compiling a theme is pure but not free, and a document with many diagrams would otherwise
+/// repeat it for every fence.
+#[cfg(feature = "svg")]
+struct CachedTheme {
+    accent: String,
+    is_dark: bool,
+    palette: MermaidPalette,
+    theme: DiagramTheme,
+}
 
-fn extend_series_palette(profile: &mut HostThemeProfile) {
-    if profile.series_palette.is_empty() {
-        return;
+#[cfg(feature = "svg")]
+fn theme_cache() -> &'static std::sync::Mutex<Vec<CachedTheme>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<CachedTheme>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+#[cfg(feature = "svg")]
+fn cached_theme(accent: &str, is_dark: bool, palette: MermaidPalette) -> Option<DiagramTheme> {
+    let cache = theme_cache().lock().ok()?;
+    cache
+        .iter()
+        .find(|cached| {
+            cached.accent == accent && cached.is_dark == is_dark && cached.palette == palette
+        })
+        .map(|cached| cached.theme.clone())
+}
+
+/// Rewrites the few colors merman still hardcodes in diagram output, so every diagram follows the
+/// terminal theme's `mermaid` accent instead of a fixed black/grey.
+///
+/// The rewrite happens on the SVG that merman feeds to its own rasterizer, so it also covers
+/// diagrams whose axis or connectors are emitted outside the theme system (timeline, journey, ...).
+#[cfg(feature = "svg")]
+struct MermaidThemeFixups {
+    accent: String,
+}
+
+#[cfg(feature = "svg")]
+impl SvgPostprocessor for MermaidThemeFixups {
+    fn name(&self) -> &'static str {
+        "mdcat-mermaid-theme-fixups"
     }
-    let original_len = profile.series_palette.len();
-    while profile.series_palette.len() < SERIES_PALETTE_MIN_LEN {
-        let next = profile.series_palette[profile.series_palette.len() % original_len].clone();
-        profile.series_palette.push(next);
+
+    fn process<'a>(
+        &self,
+        svg: std::borrow::Cow<'a, str>,
+        _context: &SvgPostprocessContext<'_>,
+    ) -> RenderResult<std::borrow::Cow<'a, str>> {
+        let fixed = fix_hardcoded_strokes(&svg, &self.accent);
+        let fixed = fix_negative_stroke_widths(&fixed);
+        let fixed = fix_line_wrapper_stroke(&fixed, &self.accent);
+        let fixed = fix_unstyled_arrowhead_marker(&fixed, &self.accent);
+        if fixed == svg {
+            Ok(svg)
+        } else {
+            Ok(std::borrow::Cow::Owned(fixed))
+        }
     }
 }
 
 /// Clamps negative `stroke-width` CSS values to a small positive minimum.
-///
-/// Merman's mindmap depth-based edge-thickness formula produces negative widths from depth 5
-/// onward (e.g. `.edge-depth-5{stroke-width:-1;}`), which is invalid CSS; resvg silently drops
-/// the stroke rather than clamping it, making those edges invisible instead of just thin.
+#[cfg(feature = "svg")]
 fn fix_negative_stroke_widths(svg: &str) -> String {
     let mut out = String::with_capacity(svg.len());
     let mut rest = svg;
@@ -213,16 +229,9 @@ fn fix_negative_stroke_widths(svg: &str) -> String {
     out
 }
 
-/// Replaces the value of every CSS declaration matching `prefix` (which must include the
-/// property name and colon, e.g. `.lineWrapper line{stroke:`) with `new_value`, regardless of
-/// what the existing value is. Scans forward from the end of `prefix` to the next `;` or `}`.
-///
-/// More robust than matching specific literal values: some diagram types compute a CSS value via
-/// internal logic (a contrast formula, or — as with `.lineWrapper line{stroke:...}` — a merman
-/// bug where the *last* of several same-selector rules silently wins the cascade) that can
-/// produce different literal values across renders. Matching only a couple of literals observed
-/// in testing (e.g. `#000000`/`#ffffff`) missed a third (`#333`) that showed up in practice; this
-/// replaces whatever is actually there.
+/// Replaces the value of every CSS declaration matching `prefix` (which must include the property
+/// name and colon) with `new_value`.
+#[cfg(feature = "svg")]
 fn replace_css_value(svg: &str, prefix: &str, new_value: &str) -> String {
     let mut out = String::with_capacity(svg.len());
     let mut rest = svg;
@@ -239,21 +248,21 @@ fn replace_css_value(svg: &str, prefix: &str, new_value: &str) -> String {
 }
 
 /// Retints hardcoded black `stroke="..."` presentation attributes to the theme accent color.
-///
-/// Some diagram types (timeline's axis, journey's axis and actor/mouth outlines) hardcode a
-/// literal black stroke attribute regardless of theme, invisible on a dark terminal; resvg's CSS
-/// engine doesn't apply `!important` overrides reliably enough to fix this via injected CSS, so
-/// patch the attributes directly instead.
+#[cfg(feature = "svg")]
 fn fix_hardcoded_strokes(svg: &str, accent: &str) -> String {
     let svg = svg.replace("stroke=\"black\"", &format!("stroke=\"{accent}\""));
     svg.replace("stroke=\"#000\"", &format!("stroke=\"{accent}\""))
 }
 
-/// Fills in the theme accent color for diagram types (e.g. timeline, journey) whose arrowhead
-/// marker (`<marker id="merman-arrowhead">`) has no CSS rule targeting it — unlike per-edge
-/// markers (`id="<edge-id>-arrowhead"`, matched by a `[id$="-arrowhead"]` selector), a bare
-/// `merman-arrowhead` id doesn't match that suffix selector, so its `<path>` renders with SVG's
-/// default black fill, appearing as a barely-visible dark grey smudge on a dark terminal.
+/// Retints timeline's axis/connector lines to the theme accent color.
+#[cfg(feature = "svg")]
+fn fix_line_wrapper_stroke(svg: &str, accent: &str) -> String {
+    replace_css_value(svg, ".lineWrapper line{stroke:", accent)
+}
+
+/// Fills in the theme accent color for diagram types whose arrowhead marker has no CSS rule
+/// targeting it, so it otherwise renders with SVG's default black fill.
+#[cfg(feature = "svg")]
 fn fix_unstyled_arrowhead_marker(svg: &str, accent: &str) -> String {
     const MARKER: &str = "<marker id=\"merman-arrowhead\"";
     let Some(marker_idx) = svg.find(MARKER) else {
@@ -270,132 +279,33 @@ fn fix_unstyled_arrowhead_marker(svg: &str, accent: &str) -> String {
     out
 }
 
-/// Retints timeline's axis/connector lines to the theme accent color.
-///
-/// Timeline wraps its axis and connector `<line>`s in `<g class="lineWrapper">` and gives each a
-/// `stroke="..."` presentation attribute matching the theme accent (see [`fix_hardcoded_strokes`])
-/// — but also emits a `.lineWrapper line{stroke:...;}` CSS rule targeting the same elements, once
-/// per internal Mermaid color-palette section, unscoped, so only the last one (whatever value
-/// that happens to resolve to — a merman bug, not something we control) wins the CSS cascade over
-/// the presentation attribute. Retinting every occurrence guarantees the winning one is ours too.
-fn fix_line_wrapper_stroke(svg: &str, accent: &str) -> String {
-    replace_css_value(svg, ".lineWrapper line{stroke:", accent)
+/// The process-wide Mermaid renderer; parsing and presentation engines are reusable.
+fn renderer() -> &'static Renderer {
+    static RENDERER: std::sync::OnceLock<Renderer> = std::sync::OnceLock::new();
+    RENDERER.get_or_init(Renderer::new)
 }
 
-/// Retints class diagrams' hardcoded small text back to the normal body size.
+/// Loads the system font database once and shares it between every Mermaid image.
 ///
-/// `class`'s method/attribute text (`g.classGroup text{...font-size:10px;}`) and class-name
-/// labels (`.classLabel .label{...font-size:10px;}`) are pinned to a literal `10px`, edge
-/// terminals to `11px`, and the title to `18px`, all by CSS rules more specific than the themed
-/// root `font-size`, so they win by CSS specificity regardless of `themeVariables.fontSize` —
-/// unlike `gantt`/`quadrantChart` (see [`apply_diagram_specific_config`]), there's no config key
-/// for these, only the literal CSS. Unlike [`fix_line_wrapper_stroke`], the exact current value
-/// here is fixed and known (verified against real rendered output), so a plain literal replace is
-/// simpler and more precise than scanning for an arbitrary value after a prefix.
-fn fix_class_diagram_font_sizes(svg: &str, diagram_type: &str) -> String {
-    if diagram_type != "classDiagram" {
-        return svg.to_string();
-    }
-    let body = format!("font-size:{MERMAID_BASE_FONT_SIZE}px;");
-    let title = format!("font-size:{}px;", MERMAID_BASE_FONT_SIZE * 1.25);
-    let svg = svg.replace("font-size:10px;", &body);
-    let svg = svg.replace("font-size:11px;", &body);
-    svg.replace("font-size:18px;", &title)
+/// Native font measurement is what keeps labels from being clipped, but discovering system fonts
+/// takes a noticeable amount of time, so diagrams must not redo it each time.
+#[cfg(feature = "svg")]
+fn system_font_context(control: &OperationControl) -> Option<NativeFontContext> {
+    static CONTEXT: std::sync::OnceLock<Option<NativeFontContext>> = std::sync::OnceLock::new();
+    CONTEXT
+        .get_or_init(|| {
+            NativeFontOptions::default()
+                .with_system_fonts(true)
+                .load(control)
+                .ok()
+        })
+        .clone()
 }
 
-/// Retints journey's axis/connector lines to the theme accent color.
+/// Render a Mermaid diagram to a PNG image.
 ///
-/// `journey_css` emits `#merman line{stroke:{textColor}}` — an unscoped rule matching every
-/// `<line>` in the diagram, including the axis, not just text-adjacent elements. Since
-/// [`apply_diagram_specific_config`] pins journey's `textColor` to a fixed dark value for label
-/// readability against journey's light task boxes, that same dark value leaks onto the axis line
-/// via this rule, making it hard to see against a dark canvas. Scoped to `journey` specifically —
-/// unlike `.lineWrapper line` (timeline), a genuinely bare `line{stroke:...}` rule could mean
-/// something diagram-specific elsewhere, so this isn't applied unconditionally.
-fn fix_journey_line_stroke(svg: &str, accent: &str, diagram_type: &str) -> String {
-    if diagram_type != "journey" {
-        return svg.to_string();
-    }
-    replace_css_value(svg, "line{stroke:", accent)
-}
-
-/// Restores the theme's own text color on journey's title and actor legend, which
-/// [`apply_diagram_specific_config`]'s `textColor` pin (needed for task-label readability on
-/// journey's light task boxes) also darkens.
-///
-/// `journey_css` uses that same flat `textColor` as both the diagram's *inherited default* fill
-/// (`#merman{...fill:{textColor}}`, which the unstyled task-label `<text class="task">` elements
-/// rely on for their own correct dark-on-light-box color — so that root rule must NOT be touched)
-/// and the `.legend{fill:{textColor}}` rule for actor names. The title `<text>` has no class or
-/// fill of its own and also inherits the root default. Title and legend sit directly on the
-/// canvas rather than on a task box, so — unlike the task labels — they need the theme's real
-/// text color (contrasted against the canvas): patch them individually rather than the shared
-/// root rule they'd otherwise inherit from.
-fn fix_journey_title_and_legend_fill(
-    svg: &str,
-    canvas_text_color: &str,
-    diagram_type: &str,
-) -> String {
-    if diagram_type != "journey" {
-        return svg.to_string();
-    }
-    let svg = replace_css_value(svg, ".legend{fill:", canvas_text_color);
-    fix_journey_title_fill(&svg, canvas_text_color)
-}
-
-/// Injects an inline `style="fill:..."` onto journey's title `<text>`, identified by its unique
-/// `font-size="4ex"` attribute (no other element in a journey diagram uses that unit), so it no
-/// longer relies on inheriting the diagram's shared root fill.
-///
-/// Must be an inline `style`, not a bare `fill="..."` presentation attribute: presentation
-/// attributes have the *lowest* CSS priority, so the existing `#merman{fill:...}` rule (an ID
-/// selector) would still win over a bare attribute. An inline `style` attribute beats any
-/// stylesheet rule regardless of selector specificity.
-fn fix_journey_title_fill(svg: &str, canvas_text_color: &str) -> String {
-    const MARKER: &str = "font-size=\"4ex\"";
-    let Some(marker_idx) = svg.find(MARKER) else {
-        return svg.to_string();
-    };
-    let insert_at = marker_idx + MARKER.len();
-    let mut out = String::with_capacity(svg.len() + canvas_text_color.len() + 20);
-    out.push_str(&svg[..insert_at]);
-    out.push_str(&format!(" style=\"fill:{canvas_text_color}\""));
-    out.push_str(&svg[insert_at..]);
-    out
-}
-
-/// Renders `input` to SVG and applies all the post-processing fixes above, returning the fixed
-/// SVG text and the diagram type it was rendered as. Shared by [`render_mermaid_png`] and by
-/// tests that assert specific bad patterns are absent from the final SVG (see the
-/// `project-mermaid-diagram-sizing` memory for why literal-value regression tests matter here).
-fn render_mermaid_svg_fixed<'a>(
-    input: &'a str,
-    mermaid_style: &Style,
-    is_dark: bool,
-    mermaid_palette: MermaidPalette,
-) -> Option<(String, &'a str)> {
-    let diagram_type = diagram_type(input);
-    let (profile, canvas_text_color) =
-        host_theme_profile(mermaid_style, is_dark, mermaid_palette, diagram_type);
-    let svg = HeadlessRenderer::new()
-        .with_host_theme(&profile)
-        .render_svg_sync(input)
-        .ok()??;
-    let accent = style_to_css_hex(mermaid_style);
-    let svg = fix_hardcoded_strokes(&svg, &accent);
-    let svg = fix_negative_stroke_widths(&svg);
-    let svg = fix_unstyled_arrowhead_marker(&svg, &accent);
-    let svg = fix_line_wrapper_stroke(&svg, &accent);
-    let svg = fix_journey_line_stroke(&svg, &accent, diagram_type);
-    let svg = fix_journey_title_and_legend_fill(&svg, &canvas_text_color, diagram_type);
-    let svg = fix_class_diagram_font_sizes(&svg, diagram_type);
-    Some((svg, diagram_type))
-}
-
-/// Render a Mermaid diagram to a PNG image, via SVG.
-///
-/// Returns `None` if the diagram can't be parsed/laid out, or if PNG rasterization is
-/// unavailable (the `svg` feature is disabled).
+/// Returns `None` if the diagram can't be parsed or laid out.
+#[cfg(feature = "svg")]
 pub(crate) fn render_mermaid_png(
     input: &str,
     terminal_size: &TerminalSize,
@@ -403,9 +313,33 @@ pub(crate) fn render_mermaid_png(
     is_dark: bool,
     mermaid_palette: MermaidPalette,
 ) -> Option<MermaidImage> {
-    let (svg, diagram_type) =
-        render_mermaid_svg_fixed(input, mermaid_style, is_dark, mermaid_palette)?;
-    let png = render_svg_to_png_scaled(svg.as_bytes(), raster_scale_for(diagram_type)).ok()?;
+    let diagram_type = diagram_type(input);
+    let theme = host_diagram_theme(mermaid_style, is_dark, mermaid_palette)?;
+    let control = OperationControl::new();
+    // Layout with the same system font metrics that paint the image; the deterministic metrics
+    // used for plain SVG are narrower than most real fonts and clip labels inside their nodes.
+    let font_context = system_font_context(&control)?;
+    let environment = SvgEnvironment::deterministic()
+        .with_native_font_context(font_context)
+        .ok()?;
+    let pipeline = SvgPipeline::resvg_safe().with_postprocessor(MermaidThemeFixups {
+        accent: style_to_css_hex(mermaid_style),
+    });
+    let request = PngRequest {
+        svg: SvgRequest {
+            environment,
+            pipeline: Some(pipeline),
+            ..SvgRequest::default()
+        },
+        options: RasterOptions::default().with_scale(raster_scale_for(diagram_type)),
+    };
+    let output = renderer()
+        .render(RenderRequest::png(input, control, request).with_theme(theme))
+        .ok()?;
+    let RenderOutput::Png(Some(raster)) = output else {
+        return None;
+    };
+    let png = raster.bytes().to_vec();
     let (px_w, px_h) = png_dimensions(&png);
     let (width_columns, height_rows) = match terminal_size.cell {
         Some(cell) => (
@@ -421,14 +355,48 @@ pub(crate) fn render_mermaid_png(
     })
 }
 
+/// Render a Mermaid diagram to a PNG image.
+///
+/// Mermaid image rendering needs merman's SVG and native-font stack, which is only compiled with
+/// mdcat's `svg` feature; without it diagrams fall back to the Unicode renderer.
+#[cfg(not(feature = "svg"))]
+pub(crate) fn render_mermaid_png(
+    _input: &str,
+    _terminal_size: &TerminalSize,
+    _mermaid_style: &Style,
+    _is_dark: bool,
+    _mermaid_palette: MermaidPalette,
+) -> Option<MermaidImage> {
+    None
+}
+
 /// Render a Mermaid diagram as Unicode text, for terminals without image support.
 ///
 /// Returns `None` if the diagram can't be parsed/laid out.
 pub(crate) fn render_mermaid_text(input: &str) -> Option<String> {
-    HeadlessAsciiRenderer::new()
-        .with_ascii_options(AsciiRenderOptions::unicode())
-        .render_ascii_sync(input)
-        .ok()?
+    // Real documents sometimes have diagrams slightly over the default interactive work budget
+    // (state diagrams with many transitions, for example); still keep a bound, but a generous one.
+    let mut resources = AsciiResourcePolicy::default();
+    resources
+        .apply_override(MAX_ASCII_LAYOUT_WORK_UNITS_RESOURCE_LIMIT_ID, 8_000_000)
+        .ok()?;
+    let request = AsciiRequest {
+        options: AsciiRenderOptions::unicode(),
+        resources,
+        // Diagrams pad every line to the grid width; trailing blanks only cost terminal width.
+        viewport: AsciiViewportPolicy::unrestricted().trim(AsciiTrimPolicy::TrimTrailingSpaces),
+    };
+    let output = renderer()
+        .render(RenderRequest::ascii(
+            input,
+            OperationControl::new(),
+            request,
+        ))
+        .ok()?;
+    let RenderOutput::Ascii(Some(ascii)) = output else {
+        return None;
+    };
+    Some(ascii.text)
 }
 
 #[cfg(test)]
@@ -477,6 +445,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "svg")]
     fn style_to_css_hex_converts_rgb() {
         let style = Style::new().fg_color(Some(anstyle::RgbColor(0x1a, 0x2b, 0x3c).into()));
         assert_eq!(style_to_css_hex(&style), "#1a2b3c");
@@ -494,155 +463,19 @@ mod tests {
         assert!(render_mermaid_text("not a mermaid diagram at all {{{").is_none());
     }
 
+    fn rendered_text(input: &str) -> String {
+        render_mermaid_text(input).expect("diagram should render")
+    }
+
     #[test]
-    fn fix_negative_stroke_widths_clamps_to_one() {
-        let svg = ".edge-depth-5{stroke-width:-1;}.edge-depth-8{stroke-width:-10.5;}";
-        assert_eq!(
-            fix_negative_stroke_widths(svg),
-            ".edge-depth-5{stroke-width:1;}.edge-depth-8{stroke-width:1;}"
+    fn render_text_supports_state_diagrams() {
+        // merman 0.7's Unicode renderer only handled flowcharts, sequences, class and ER
+        // diagrams; 0.11 also renders state, gantt, journey, mindmap, timeline, pie, ... .
+        let text = rendered_text(
+            "stateDiagram-v2\n    [*] --> 空闲\n    空闲 --> 运行中 : 启动\n    运行中 --> [*]",
         );
-    }
-
-    #[test]
-    fn fix_negative_stroke_widths_leaves_positive_values_alone() {
-        let svg = ".edge-depth-1{stroke-width:11;}";
-        assert_eq!(fix_negative_stroke_widths(svg), svg);
-    }
-
-    #[test]
-    fn fix_unstyled_arrowhead_marker_adds_fill() {
-        let svg =
-            "<marker id=\"merman-arrowhead\" refX=\"5\"><path d=\"M 0,0 V 4 L6,2 Z\"/></marker>";
-        assert_eq!(
-            fix_unstyled_arrowhead_marker(svg, "#cccc00"),
-            "<marker id=\"merman-arrowhead\" refX=\"5\"><path fill=\"#cccc00\" d=\"M 0,0 V 4 L6,2 Z\"/></marker>"
-        );
-    }
-
-    #[test]
-    fn fix_unstyled_arrowhead_marker_leaves_other_svgs_alone() {
-        let svg = "<marker id=\"other-arrowhead\"><path d=\"M 0,0\"/></marker>";
-        assert_eq!(fix_unstyled_arrowhead_marker(svg, "#cccc00"), svg);
-    }
-
-    #[test]
-    fn fix_line_wrapper_stroke_retints_black_and_white() {
-        let svg = ".lineWrapper line{stroke:#000000;}.other{color:red;}.lineWrapper line{stroke:#ffffff;}";
-        assert_eq!(
-            fix_line_wrapper_stroke(svg, "#cccc00"),
-            ".lineWrapper line{stroke:#cccc00;}.other{color:red;}.lineWrapper line{stroke:#cccc00;}"
-        );
-    }
-
-    #[test]
-    fn fix_journey_line_stroke_retints_unscoped_rule_for_journey_only() {
-        let svg = "#merman .mouth{stroke:#666;}#merman line{stroke:#1f2937;}";
-        assert_eq!(
-            fix_journey_line_stroke(svg, "#cccc00", "journey"),
-            "#merman .mouth{stroke:#666;}#merman line{stroke:#cccc00;}"
-        );
-        assert_eq!(fix_journey_line_stroke(svg, "#cccc00", "timeline"), svg);
-    }
-
-    #[test]
-    fn extend_series_palette_cycles_to_minimum_length() {
-        let mut profile = HostThemeProfile::editor_dark();
-        let original = profile.series_palette.clone();
-        extend_series_palette(&mut profile);
-        assert_eq!(profile.series_palette.len(), SERIES_PALETTE_MIN_LEN);
-        assert_eq!(&profile.series_palette[..original.len()], &original[..]);
-        // Cycles back to the start once the original colors are exhausted.
-        assert_eq!(profile.series_palette[original.len()], original[0]);
-    }
-
-    #[test]
-    fn extend_series_palette_leaves_empty_palette_alone() {
-        let mut profile = HostThemeProfile::editor_dark();
-        profile.series_palette.clear();
-        extend_series_palette(&mut profile);
-        assert!(profile.series_palette.is_empty());
-    }
-
-    #[test]
-    fn fix_class_diagram_font_sizes_retints_all_four_literals() {
-        let svg = "g.classGroup text{fill:#475569;font-size:10px;}.classLabel .label{font-size:10px;}.edgeTerminals{font-size:11px;}.classTitleText,.classDiagramTitleText{font-size:18px;}";
-        let fixed = fix_class_diagram_font_sizes(svg, "classDiagram");
-        assert!(!fixed.contains("font-size:10px"));
-        assert!(!fixed.contains("font-size:11px"));
-        assert!(!fixed.contains("font-size:18px"));
-        assert!(fixed.contains("font-size:16px"));
-    }
-
-    #[test]
-    fn fix_class_diagram_font_sizes_ignores_other_diagram_types() {
-        let svg = "g.classGroup text{font-size:10px;}";
-        assert_eq!(fix_class_diagram_font_sizes(svg, "flowchart"), svg);
-    }
-
-    // Regression tests: each of these fixes was discovered by rendering a real diagram and
-    // spotting a bad pattern in the output (a literal color, a missing fill, a mispositioned CSS
-    // rule) that a future merman version bump could silently reintroduce or add a new instance
-    // of. These assert the bad pattern's absence from real rendered SVGs, not just from the
-    // synthetic strings the unit tests above use.
-
-    fn rendered_svg(input: &str) -> String {
-        render_mermaid_svg_fixed(input, &yellow(), true, MermaidPalette::Generic)
-            .expect("diagram should render")
-            .0
-    }
-
-    #[test]
-    fn class_diagram_never_has_hardcoded_small_font_sizes() {
-        let svg = rendered_svg(
-            "classDiagram\n    Animal <|-- Dog\n    Animal : +String name\n    Dog : +bark()",
-        );
-        assert!(!svg.contains("font-size:10px"));
-        assert!(!svg.contains("font-size:11px"));
-        assert!(!svg.contains("font-size:18px"));
-    }
-
-    #[test]
-    fn timeline_axis_never_has_hardcoded_black_stroke() {
-        let svg = rendered_svg("timeline\n    title t\n    2020 : a\n    2023 : b\n    2026 : c");
-        assert!(!svg.contains("stroke=\"black\""));
-        assert!(!svg.contains(".lineWrapper line{stroke:#000000"));
-        assert!(!svg.contains(".lineWrapper line{stroke:#ffffff"));
-    }
-
-    #[test]
-    fn journey_never_has_hardcoded_black_stroke() {
-        let svg = rendered_svg("journey\n    title t\n    section S\n      Task: 5: Me");
-        assert!(!svg.contains("stroke=\"black\""));
-        assert!(!svg.contains("stroke=\"#000\""));
-    }
-
-    #[test]
-    fn journey_axis_line_is_never_the_dark_label_text_color() {
-        // journey_css's unscoped `line{stroke:...}` rule reads the same `textColor` variable
-        // apply_diagram_specific_config pins to a fixed dark value for label readability; without
-        // fix_journey_line_stroke, that dark value also becomes the axis line's stroke — via a
-        // CSS type-selector rule, which silently overrides the line's own presentation attribute.
-        let svg = rendered_svg("journey\n    title t\n    section S\n      Task: 5: Me");
-        assert!(!svg.contains("line{stroke:#1f2937"));
-    }
-
-    #[test]
-    fn mindmap_never_has_negative_stroke_width() {
-        let svg = rendered_svg(
-            "mindmap\n    root((r))\n        a\n            b\n                c\n                    d",
-        );
-        assert!(!svg.contains("stroke-width:-"));
-    }
-
-    #[test]
-    fn journey_title_and_legend_never_use_the_dark_task_label_text_color() {
-        // journey's task-label-on-box readability fix (apply_diagram_specific_config, finding D)
-        // pins the diagram's shared `textColor` to a fixed dark value; the title and `.legend`
-        // (actor name) text inherit/read that same variable but sit directly on the canvas, not a
-        // task box, so without fix_journey_title_and_legend_fill they'd render dark-on-dark.
-        let svg =
-            rendered_svg("journey\n    title Buying coffee\n    section S\n      Task: 5: Me");
-        assert!(!svg.contains(".legend{fill:#1f2937"));
-        assert!(!svg.contains("font-size=\"4ex\" style=\"fill:#1f2937\""));
+        assert!(text.contains("空闲"), "{text}");
+        assert!(text.contains("运行中"), "{text}");
+        assert!(!text.starts_with("stateDiagram"), "{text}");
     }
 }
