@@ -12,6 +12,7 @@ use crate::TerminalSize;
 
 /// Render an SVG image to a PNG pixel graphic, scaled up by `scale` (e.g. `2.0` renders at
 /// twice the SVG's native pixel size, uniformly enlarging every element).
+#[cfg(all(test, feature = "svg"))]
 pub fn render_svg_to_png_scaled(svg: &[u8], scale: f32) -> Result<Vec<u8>> {
     implementation::render_svg_to_png(svg, scale)
 }
