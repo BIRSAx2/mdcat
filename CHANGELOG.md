@@ -8,6 +8,14 @@ Use `cargo release` to create a new release.
 
 ## [Unreleased]
 
+### Changed
+- Mermaid rendering now uses merman 0.11 instead of 0.7. The Unicode fallback renders many more
+  diagram types (state, gantt, journey, mindmap, timeline, pie, git graph, …) instead of falling
+  back to the literal source, and lays out flowcharts with subgraphs, edge labels and multi-way
+  edges correctly. Diagram lines no longer carry trailing padding. Mermaid images are rasterized by
+  merman with the native font metrics it lays them out with, so node boxes match the text that is
+  painted. The `svg` feature now also enables merman's SVG, PNG and native-font support.
+
 ## [2.20.2] – 2026-11-19
 
 ### Added
