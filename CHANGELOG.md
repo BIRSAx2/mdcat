@@ -8,6 +8,10 @@ Use `cargo release` to create a new release.
 
 ## [Unreleased]
 
+### Security
+- Update `url` to 2.5.9, for RUSTSEC-2026-0592: `Url::origin()` recursed into nested `blob:` URLs
+  without a depth limit, so a crafted URL could overflow the stack and abort the process.
+
 ## [2.20.2] – 2026-11-19
 
 ### Added
