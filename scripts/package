@@ -33,7 +33,7 @@ package_unix() {
     pkg_dir=$(mktemp -d)
 
     mkdir "${pkg_dir}/${ARCHIVE_NAME}"
-    cp -r \
+    cp -R \
         README.md CHANGELOG.md LICENSE \
         "target/${TARGET}/release/mdcat" \
         "mdcat.1" \
