@@ -4,7 +4,6 @@ description = "cat for markdown: Show markdown documents in terminals"
 readme = "README.md"
 documentation = "https://docs.rs/mdcat"
 keywords = ["markdown", "less", "cat"]
-homepage.workspace = true
 repository.workspace = true
 version.workspace = true
 categories.workspace = true
@@ -59,7 +58,6 @@ pkg-url = "{ repo }/releases/download/{ name }-{ version }/{ name }-{ version }-
 members = ["pulldown-cmark-mdcat"]
 
 [workspace.package]
-homepage = "https://github.com/BIRSAx2/mdcat"
 repository = "https://github.com/BIRSAx2/mdcat"
 version = "2.20.2"
 categories = ["command-line-utilities", "text-processing"]
