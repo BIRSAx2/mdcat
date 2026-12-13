@@ -8,14 +8,29 @@
 
 #![deny(warnings, clippy::all)]
 
+use std::ffi::OsStr;
+use std::path::Path;
+use std::process::Command;
+
+fn command_without_user_config(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    // Keep host config out of child processes. Config tests supply their own directory.
+    command.env(
+        "XDG_CONFIG_HOME",
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("mdcat-no-config"),
+    );
+    command
+}
+
 mod cli {
+    use super::command_without_user_config;
     use std::ffi::OsStr;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::process::{Command, Output, Stdio};
     use std::time::Duration;
 
     fn cargo_mdcat() -> Command {
-        Command::new(env!("CARGO_BIN_EXE_mdcat"))
+        command_without_user_config(env!("CARGO_BIN_EXE_mdcat"))
     }
 
     fn run_cargo_mdcat<I, S>(args: I) -> Output
@@ -632,9 +647,10 @@ mod cli {
 /// Unix-only: relies on symlinks to fake `argv[0]` and on a `sh` script standing in for `fzf`.
 #[cfg(unix)]
 mod mdpick {
+    use super::command_without_user_config;
     use std::os::unix::fs::symlink;
     use std::os::unix::fs::PermissionsExt;
-    use std::process::{Command, Output};
+    use std::process::Output;
 
     /// A scratch directory holding a `mdpick` symlink to the test binary and a stub `fzf`,
     /// cleaned up on drop.
@@ -665,7 +681,7 @@ mod mdpick {
             S: AsRef<std::ffi::OsStr>,
         {
             let path = format!("{}:{}", self.dir.display(), std::env::var("PATH").unwrap());
-            Command::new(self.dir.join("mdpick"))
+            command_without_user_config(self.dir.join("mdpick"))
                 .args(args)
                 .env("PATH", path)
                 .env("MDCAT_PAGER", "cat")
