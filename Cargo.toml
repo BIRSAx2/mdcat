@@ -20,7 +20,7 @@ clap_complete = "4.5.28"
 curl = "0.4.47"
 ignore = "0.4.31"
 mime = { workspace = true}
-notify = "8.2.0"
+notify = "9.0.0"
 pulldown-cmark = { workspace = true, features = ['simd'] }
 pulldown-cmark-mdcat = { workspace = true, default-features = true }
 serde = { version = "1.0.210", default-features = false, features = ["derive"] }
