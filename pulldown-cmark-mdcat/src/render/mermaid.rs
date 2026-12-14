@@ -10,7 +10,7 @@ use merman::ascii::{
     MAX_ASCII_LAYOUT_WORK_UNITS_RESOURCE_LIMIT_ID,
 };
 #[cfg(feature = "svg")]
-use merman::svg::export::{NativeFontContext, NativeFontOptions, RasterOptions};
+use merman::svg::export::{NativeFontContext, NativeFontLimits, NativeFontOptions, RasterOptions};
 #[cfg(feature = "svg")]
 use merman::svg::{
     DiagramTheme, DiagramThemeCompiler, RenderResult, SvgPipeline, SvgPostprocessContext,
@@ -294,8 +294,15 @@ fn system_font_context(control: &OperationControl) -> Option<NativeFontContext> 
     static CONTEXT: std::sync::OnceLock<Option<NativeFontContext>> = std::sync::OnceLock::new();
     CONTEXT
         .get_or_init(|| {
+            // The default 2 GiB system-font scan limit is too small for systems with large font
+            // libraries (e.g. macOS), causing discovery to abort before finishing.
+            let limits = NativeFontLimits {
+                max_system_scan_bytes: 8 * 1024 * 1024 * 1024,
+                ..NativeFontLimits::default()
+            };
             NativeFontOptions::default()
                 .with_system_fonts(true)
+                .with_limits(limits)
                 .load(control)
                 .ok()
         })
