@@ -7,7 +7,7 @@
 use anstyle::Style;
 use merman::ascii::{
     AsciiRenderOptions, AsciiResourcePolicy, AsciiTrimPolicy, AsciiViewportPolicy,
-    MAX_ASCII_LAYOUT_WORK_UNITS_RESOURCE_LIMIT_ID,
+    TerminalWidthProfile, MAX_ASCII_LAYOUT_WORK_UNITS_RESOURCE_LIMIT_ID,
 };
 #[cfg(feature = "svg")]
 use merman::svg::export::{NativeFontContext, NativeFontLimits, NativeFontOptions, RasterOptions};
@@ -382,10 +382,34 @@ pub(crate) fn render_mermaid_png(
     None
 }
 
+/// Returns `true` if `locale` specifies a Chinese, Japanese, or Korean language tag.
+fn is_cjk_locale(locale: &str) -> bool {
+    let lang = locale.split(['_', '-', '.', '@']).next().unwrap_or("");
+    lang.eq_ignore_ascii_case("zh")
+        || lang.eq_ignore_ascii_case("ja")
+        || lang.eq_ignore_ascii_case("ko")
+}
+
+/// Picks `TerminalWidthProfile::Cjk` when the active locale (`LC_ALL`, `LC_CTYPE`, `LANG`) is
+/// CJK, so ambiguous-width box-drawing glyphs fall back to single-column ASCII structure.
+fn terminal_width_profile() -> TerminalWidthProfile {
+    let active = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .find_map(|var| std::env::var(var).ok().filter(|v| !v.is_empty()));
+    match active.as_deref() {
+        Some(locale) if is_cjk_locale(locale) => TerminalWidthProfile::Cjk,
+        _ => TerminalWidthProfile::Unicode,
+    }
+}
+
 /// Render a Mermaid diagram as Unicode text, for terminals without image support.
 ///
 /// Returns `None` if the diagram can't be parsed/laid out.
 pub(crate) fn render_mermaid_text(input: &str) -> Option<String> {
+    render_mermaid_text_with_profile(input, terminal_width_profile())
+}
+
+fn render_mermaid_text_with_profile(input: &str, profile: TerminalWidthProfile) -> Option<String> {
     // Real documents sometimes have diagrams slightly over the default interactive work budget
     // (state diagrams with many transitions, for example); still keep a bound, but a generous one.
     let mut resources = AsciiResourcePolicy::default();
@@ -393,7 +417,7 @@ pub(crate) fn render_mermaid_text(input: &str) -> Option<String> {
         .apply_override(MAX_ASCII_LAYOUT_WORK_UNITS_RESOURCE_LIMIT_ID, 8_000_000)
         .ok()?;
     let request = AsciiRequest {
-        options: AsciiRenderOptions::unicode(),
+        options: AsciiRenderOptions::unicode().with_terminal_width_profile(profile),
         resources,
         // Diagrams pad every line to the grid width; trailing blanks only cost terminal width.
         viewport: AsciiViewportPolicy::unrestricted().trim(AsciiTrimPolicy::TrimTrailingSpaces),
@@ -489,5 +513,28 @@ mod tests {
         assert!(text.contains("空闲"), "{text}");
         assert!(text.contains("运行中"), "{text}");
         assert!(!text.starts_with("stateDiagram"), "{text}");
+    }
+
+    #[test]
+    fn is_cjk_locale_recognizes_zh_ja_ko() {
+        for locale in ["zh_CN.UTF-8", "zh-Hans", "ja_JP.UTF-8", "ko_KR.UTF-8", "ZH"] {
+            assert!(is_cjk_locale(locale), "{locale}");
+        }
+        for locale in ["en_US.UTF-8", "C", "POSIX", "de_DE.UTF-8", ""] {
+            assert!(!is_cjk_locale(locale), "{locale}");
+        }
+    }
+
+    #[test]
+    fn cjk_width_profile_uses_single_cell_ascii_borders() {
+        let text = render_mermaid_text_with_profile(
+            "flowchart TD\n    A[开始] --> B[结束]",
+            TerminalWidthProfile::Cjk,
+        )
+        .expect("diagram should render");
+        assert!(text.contains("开始"), "{text}");
+        assert!(text.contains("结束"), "{text}");
+        assert!(text.contains("+------+"), "{text}");
+        assert!(!text.contains('┌'), "{text}");
     }
 }

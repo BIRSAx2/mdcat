@@ -8,6 +8,12 @@ Use `cargo release` to create a new release.
 
 ## [Unreleased]
 
+### Fixed
+- Use `merman`'s CJK terminal width profile (`TerminalWidthProfile::Cjk`) when `LC_ALL`,
+  `LC_CTYPE`, or `LANG` specifies a Chinese, Japanese, or Korean locale, keeping Unicode-fallback
+  Mermaid diagrams aligned in terminals where ambiguous-width glyphs are two columns wide
+  (closes [#70](https://github.com/BIRSAx2/mdcat/issues/70)).
+
 ## [2.21.0] – 2026-12-14
 
 ### Changed
