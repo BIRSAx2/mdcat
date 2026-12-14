@@ -8,6 +8,8 @@ Use `cargo release` to create a new release.
 
 ## [Unreleased]
 
+## [2.21.0] – 2026-12-14
+
 ### Changed
 - Mermaid rendering now uses merman 0.11 instead of 0.7. The Unicode fallback renders many more
   diagram types (state, gantt, journey, mindmap, timeline, pie, git graph, …) instead of falling
@@ -1196,7 +1198,8 @@ Use `cargo release` to create a new release.
 - Support ordered and unordered lists, with nest.
 - Show links, with references grouped by section.
 
-[Unreleased]: https://github.com/BIRSAx2/mdcat/compare/mdcat-2.20.2...HEAD
+[Unreleased]: https://github.com/BIRSAx2/mdcat/compare/mdcat-2.21.0...HEAD
+[2.21.0]: https://github.com/BIRSAx2/mdcat/compare/mdcat-2.20.2...mdcat-2.21.0
 [2.20.2]: https://github.com/BIRSAx2/mdcat/compare/mdcat-2.20.1...mdcat-2.20.2
 [2.20.1]: https://github.com/BIRSAx2/mdcat/compare/mdcat-2.20.0...mdcat-2.20.1
 [2.20.0]: https://github.com/BIRSAx2/mdcat/compare/mdcat-2.19.0...mdcat-2.20.0
