@@ -64,6 +64,7 @@ syntect = { workspace = true, features = ["default-syntaxes"] }
 temp-env = { version = "0.3.6", default-features = false }
 insta = { workspace = true }
 regex = { version = "1.10.6", default-features = false }
+unicode-width = "0.2.3"
 
 [build-dependencies]
 syntect = { workspace = true, features = ["plist-load", "dump-create"] }

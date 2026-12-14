@@ -499,8 +499,45 @@ mod tests {
         assert!(render_mermaid_text("not a mermaid diagram at all {{{").is_none());
     }
 
+    /// Renders `input` with the Unicode width profile, independent of the ambient locale.
     fn rendered_text(input: &str) -> String {
-        render_mermaid_text(input).expect("diagram should render")
+        render_mermaid_text_with_profile(input, TerminalWidthProfile::Unicode)
+            .expect("diagram should render")
+    }
+
+    /// Width of `line` as a terminal counts it under `profile`.
+    fn display_width(line: &str, profile: TerminalWidthProfile) -> usize {
+        let line = line.trim_end();
+        if let TerminalWidthProfile::Unicode = profile {
+            textwrap::core::display_width(line)
+        } else {
+            line.chars()
+                .map(|ch| unicode_width::UnicodeWidthChar::width_cjk(ch).unwrap_or(0))
+                .sum()
+        }
+    }
+
+    /// Asserts that the box containing `label` is as wide as the line the label is on.
+    ///
+    /// Box borders and labels are drawn by the same grid, so any disagreement means the renderer
+    /// counted a character differently than the terminal will: too narrow for box-drawing
+    /// characters in a CJK locale, or too narrow for wide (CJK, emoji) characters everywhere.
+    fn assert_box_is_aligned(text: &str, label: &str, profile: TerminalWidthProfile) {
+        let lines: Vec<&str> = text.lines().collect();
+        for (label_line, line) in lines.iter().enumerate() {
+            if !line.contains(label) {
+                continue;
+            }
+            let top_line = lines[..=label_line]
+                .iter()
+                .rposition(|line| line.contains('\u{250c}') || line.contains("+--"))
+                .unwrap_or_else(|| panic!("no box top border above {label:?}:\n{text}"));
+            assert_eq!(
+                display_width(lines[top_line], profile),
+                display_width(line, profile),
+                "box around {label:?} is misaligned:\n{text}"
+            );
+        }
     }
 
     #[test]
@@ -536,5 +573,94 @@ mod tests {
         assert!(text.contains("结束"), "{text}");
         assert!(text.contains("+------+"), "{text}");
         assert!(!text.contains('┌'), "{text}");
+    }
+
+    #[test]
+    fn render_text_cjk_labels_keep_boxes_aligned() {
+        let text = rendered_text(
+            "flowchart TD\n    A[开始] --> B{是否继续?}\n    B -->|是| C[执行任务]\n    B -->|否| D[结束]",
+        );
+        for label in ["开始", "执行任务", "结束"] {
+            assert_box_is_aligned(&text, label, TerminalWidthProfile::Unicode);
+        }
+    }
+
+    #[test]
+    fn render_text_mixed_width_labels_keep_boxes_aligned() {
+        let text = rendered_text("flowchart TD\n    A[开始 Start 完成] --> B[Done]");
+        assert_box_is_aligned(&text, "开始 Start", TerminalWidthProfile::Unicode);
+        assert_box_is_aligned(&text, "Done", TerminalWidthProfile::Unicode);
+    }
+
+    #[test]
+    fn render_text_wide_emoji_labels_keep_boxes_aligned() {
+        let text = rendered_text("flowchart TD\n    A[开始 🚀] --> B[完成]");
+        assert_box_is_aligned(&text, "开始 🚀", TerminalWidthProfile::Unicode);
+    }
+
+    #[test]
+    fn render_text_cjk_sequence_keeps_participant_boxes_aligned() {
+        let text = rendered_text(
+            "sequenceDiagram\n    participant 用户\n    participant 服务器\n    用户->>服务器: 发送请求\n    服务器-->>用户: 返回结果",
+        );
+        for label in ["用户", "服务器"] {
+            assert_box_is_aligned(&text, label, TerminalWidthProfile::Unicode);
+        }
+        assert!(text.contains("发送请求"));
+        assert!(text.contains("返回结果"));
+    }
+
+    #[test]
+    fn render_text_ambiguous_width_labels_keep_boxes_aligned() {
+        // `·` and `…` are East Asian ambiguous-width: one column in a normal terminal, two in a
+        // CJK locale, so the diagram must stay aligned under both width profiles.
+        let input = "flowchart TD\n    A[开始 · 测试 … 完成] --> B[结束]";
+        for profile in [TerminalWidthProfile::Unicode, TerminalWidthProfile::Cjk] {
+            let text =
+                render_mermaid_text_with_profile(input, profile).expect("diagram should render");
+            assert_box_is_aligned(&text, "开始 · 测试 … 完成", profile);
+        }
+    }
+
+    #[test]
+    fn terminal_width_profile_follows_the_locale_precedence() {
+        let profile = |lc_all: Option<&str>, lc_ctype: Option<&str>, lang: Option<&str>| {
+            temp_env::with_vars(
+                [("LC_ALL", lc_all), ("LC_CTYPE", lc_ctype), ("LANG", lang)],
+                terminal_width_profile,
+            )
+        };
+
+        assert_eq!(
+            profile(
+                Some("zh_CN.UTF-8"),
+                Some("en_US.UTF-8"),
+                Some("en_US.UTF-8")
+            ),
+            TerminalWidthProfile::Cjk
+        );
+        assert_eq!(
+            profile(None, Some("zh_CN.UTF-8"), Some("en_US.UTF-8")),
+            TerminalWidthProfile::Cjk
+        );
+        assert_eq!(
+            profile(None, None, Some("ja_JP.UTF-8")),
+            TerminalWidthProfile::Cjk
+        );
+        // `LC_ALL` wins over `LC_CTYPE` and `LANG`.
+        assert_eq!(
+            profile(
+                Some("en_US.UTF-8"),
+                Some("zh_CN.UTF-8"),
+                Some("zh_CN.UTF-8")
+            ),
+            TerminalWidthProfile::Unicode
+        );
+        // Empty values are ignored rather than treated as a locale.
+        assert_eq!(
+            profile(Some(""), Some(""), Some("ko_KR.UTF-8")),
+            TerminalWidthProfile::Cjk
+        );
+        assert_eq!(profile(None, None, None), TerminalWidthProfile::Unicode);
     }
 }
