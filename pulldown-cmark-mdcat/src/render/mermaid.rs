@@ -285,26 +285,31 @@ fn renderer() -> &'static Renderer {
     RENDERER.get_or_init(Renderer::new)
 }
 
-/// Loads the system font database once and shares it between every Mermaid image.
+/// Loads the resolved system font files once and shares them between every Mermaid image.
 ///
-/// Native font measurement is what keeps labels from being clipped, but discovering system fonts
-/// takes a noticeable amount of time, so diagrams must not redo it each time.
+/// Using `fontdb` metadata discovery avoids reading and hashing >2 GiB of font files via
+/// `merman-export`'s full directory scan, while still providing sans-serif, serif, monospace,
+/// CJK, and emoji coverage.
 #[cfg(feature = "svg")]
 fn system_font_context(control: &OperationControl) -> Option<NativeFontContext> {
     static CONTEXT: std::sync::OnceLock<Option<NativeFontContext>> = std::sync::OnceLock::new();
     CONTEXT
         .get_or_init(|| {
-            // The default 2 GiB system-font scan limit is too small for systems with large font
-            // libraries (e.g. macOS), causing discovery to abort before finishing.
+            let files = crate::resources::svg::system_font_files();
             let limits = NativeFontLimits {
+                max_bytes: 512 * 1024 * 1024,
                 max_system_scan_bytes: 8 * 1024 * 1024 * 1024,
                 ..NativeFontLimits::default()
             };
-            NativeFontOptions::default()
-                .with_system_fonts(true)
-                .with_limits(limits)
-                .load(control)
-                .ok()
+            let mut options = NativeFontOptions::default().with_limits(limits);
+            if files.is_empty() {
+                options = options.with_system_fonts(true);
+            } else {
+                for path in files {
+                    options = options.with_font_file(path);
+                }
+            }
+            options.load(control).ok()
         })
         .clone()
 }

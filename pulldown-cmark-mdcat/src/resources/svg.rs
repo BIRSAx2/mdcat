@@ -10,6 +10,11 @@ use std::io::Result;
 
 use crate::TerminalSize;
 
+#[cfg(feature = "svg")]
+pub(crate) fn system_font_files() -> Vec<std::path::PathBuf> {
+    implementation::system_font_files()
+}
+
 /// Render an SVG image to a PNG pixel graphic, scaled up by `scale` (e.g. `2.0` renders at
 /// twice the SVG's native pixel size, uniformly enlarging every element).
 #[cfg(all(test, feature = "svg"))]
@@ -262,13 +267,49 @@ mod implementation {
         }
     }
 
-    fn parse_svg(svg: &[u8]) -> Result<Tree, RenderSvgError> {
-        let fonts = FONTS.get_or_init(|| {
+    fn font_database() -> &'static Arc<fontdb::Database> {
+        FONTS.get_or_init(|| {
             let mut fontdb = fontdb::Database::new();
             fontdb.load_system_fonts();
             configure_generic_families(&mut fontdb);
             Arc::new(fontdb)
-        });
+        })
+    }
+
+    pub(super) fn system_font_files() -> Vec<std::path::PathBuf> {
+        let db = font_database();
+        let families = [
+            fontdb::Family::SansSerif,
+            fontdb::Family::Serif,
+            fontdb::Family::Monospace,
+            fontdb::Family::Name("PingFang SC"),
+            fontdb::Family::Name("Hiragino Sans"),
+            fontdb::Family::Name("Noto Sans CJK SC"),
+            fontdb::Family::Name("Noto Sans CJK JP"),
+            fontdb::Family::Name("Microsoft YaHei"),
+            fontdb::Family::Name("Apple Color Emoji"),
+            fontdb::Family::Name("Noto Color Emoji"),
+            fontdb::Family::Name("Segoe UI Emoji"),
+        ];
+        let mut files = Vec::new();
+        for family in families {
+            let query = fontdb::Query {
+                families: &[family],
+                ..Default::default()
+            };
+            if let Some(id) = db.query(&query) {
+                if let Some((fontdb::Source::File(path), _)) = db.face_source(id) {
+                    if !files.contains(&path) {
+                        files.push(path);
+                    }
+                }
+            }
+        }
+        files
+    }
+
+    fn parse_svg(svg: &[u8]) -> Result<Tree, RenderSvgError> {
+        let fonts = font_database();
         let options = usvg::Options {
             fontdb: fonts.clone(),
             ..Default::default()
