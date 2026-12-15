@@ -2612,6 +2612,7 @@ dependencies = [
  "toml",
  "tracing",
  "two-face",
+ "unicode-width",
  "unicodeit",
  "url",
  "xterm-query",

@@ -353,8 +353,12 @@ fn display_math_kitty_placement_does_not_add_extra_newline() {
 // Mermaid PNGs go through resvg's system font database, so exact bytes aren't reproducible
 // across machines; check structurally instead of snapshotting, unlike the Unicode fallback below.
 
-#[test]
-fn mermaid_flowchart_renders_as_unicode_when_no_image_support() {
+/// Renders `markdown` with the Unicode Mermaid fallback under `locale`.
+///
+/// Mermaid draws its diagrams with East Asian ambiguous-width characters, so whether the fallback
+/// uses box-drawing or single-column ASCII glyphs depends on the locale; these tests pin `LC_ALL`,
+/// and `temp_env` serializes the tests that do so.
+fn render_mermaid_with_locale(markdown: &str, locale: &str) -> String {
     let settings = Settings {
         terminal_capabilities: TerminalProgram::Dumb.capabilities(),
         terminal_size: TerminalSize::default(),
@@ -363,13 +367,46 @@ fn mermaid_flowchart_renders_as_unicode_when_no_image_support() {
         syntax_theme: None,
     };
     let cwd = std::env::current_dir().expect("Require working directory");
-    let output = render_markdown_to_string(
+    temp_env::with_var("LC_ALL", Some(locale), || {
+        render_markdown_to_string(markdown, &cwd, &settings)
+    })
+}
+
+#[test]
+fn mermaid_flowchart_renders_as_unicode_when_no_image_support() {
+    let output = render_mermaid_with_locale(
         "```mermaid\nflowchart TD\n    A[Start] --> B[Done]\n```\n",
-        &cwd,
-        &settings,
+        "en_US.UTF-8",
     );
 
     assert_snapshot!(output);
+}
+
+#[test]
+fn mermaid_chinese_flowchart_renders_as_unicode_when_no_image_support() {
+    let output = render_mermaid_with_locale(
+        "```mermaid\nflowchart TD\n    A[开始] --> B{是否继续?}\n    B -->|是| C[执行任务]\n    B -->|否| D[结束]\n```\n",
+        "en_US.UTF-8",
+    );
+
+    assert_snapshot!(output);
+}
+
+#[test]
+fn mermaid_flowchart_in_cjk_locale_uses_single_column_glyphs() {
+    // Terminals in a CJK locale render box-drawing and other ambiguous-width characters in two
+    // columns, so the fallback must draw the diagram with single-column glyphs to stay aligned.
+    let output = render_mermaid_with_locale(
+        "```mermaid\nflowchart TD\n    A[开始] --> B[完成]\n```\n",
+        "zh_CN.UTF-8",
+    );
+
+    assert!(output.contains("开始"), "{output}");
+    assert!(output.contains("完成"), "{output}");
+    assert!(
+        !output.contains('\u{2500}') && !output.contains('\u{2502}'),
+        "expected ASCII diagram glyphs in a CJK locale:\n{output}"
+    );
 }
 
 #[test]
