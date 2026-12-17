@@ -8,6 +8,10 @@ Use `cargo release` to create a new release.
 
 ## [Unreleased]
 
+### Added
+- Release binaries for macOS on Apple Silicon (`aarch64-apple-darwin`). They only need
+  libraries that are part of macOS, not from Homebrew.
+
 ### Fixed
 - Use `merman`'s CJK terminal width profile (`TerminalWidthProfile::Cjk`) when `LC_ALL`,
   `LC_CTYPE`, or `LANG` specifies a Chinese, Japanese, or Korean locale, keeping Unicode-fallback
