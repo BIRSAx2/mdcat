@@ -298,7 +298,8 @@ fn system_font_context(control: &OperationControl) -> Option<NativeFontContext> 
             let files = crate::resources::svg::system_font_files();
             let limits = NativeFontLimits {
                 max_bytes: 512 * 1024 * 1024,
-                max_system_scan_bytes: 8 * 1024 * 1024 * 1024,
+                max_system_scan_bytes: usize::try_from(8_u64 * 1024 * 1024 * 1024)
+                    .unwrap_or(usize::MAX),
                 ..NativeFontLimits::default()
             };
             let mut options = NativeFontOptions::default().with_limits(limits);
